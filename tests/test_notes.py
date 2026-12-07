@@ -4,7 +4,7 @@ def test_health(client):
 
 def test_create_and_get(client):
     r = client.post("/notes", json={"title": "Réunion", "body": "Ordre du jour"})
-    assert r.status_code == 999
+    assert r.status_code == 201
     note_id = r.get_json()["id"]
     assert client.get(f"/notes/{note_id}").get_json()["title"] == "Réunion"
 
