@@ -1,0 +1,12 @@
+rules:
+  - id: sqli-string-concat
+    languages: [python]
+    severity: ERROR
+    message: >-
+      Requête SQL construite par concaténation de chaînes : risque d'injection SQL.
+      Utilisez une requête paramétrée (placeholders ?).
+    patterns:
+      - pattern-either:
+          - pattern: $CUR.execute("..." + $X + "...", ...)
+          - pattern: $CUR.execute("..." + $X, ...)
+          - pattern: $CUR.execute(f"...", ...)

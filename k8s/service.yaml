@@ -1,0 +1,11 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: nexanotes
+  namespace: nexanotes
+spec:
+  selector:
+    app: nexanotes
+  ports:
+    - port: 80
+      targetPort: 5000
