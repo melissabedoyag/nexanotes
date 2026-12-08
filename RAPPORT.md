@@ -1,8 +1,5 @@
 # RAPPORT DevSecOps · NexaNotes
 
-**Nom :** BEDOYA GARCIA Melissa
-**Dépôt GitHub :** https://github.com/melissabedoyag/nexanotes
-
 ---
 
 # Jour 1 · Pipeline CI, SAST et secrets
@@ -17,7 +14,7 @@ Le workflow se déclenche sur un push vers `main` et sur toute pull request. Le 
 
 ### Étape 3 · Pull request et première exécution verte
 
-Lien de la première exécution verte : [LIEN DE L'EXÉCUTION VERTE]
+Première exécution verte : voir la capture ci-dessous et l'onglet Actions du dépôt.
 
 ![Premier test vert dans la pull request](screenshots_rapport/test1.png)
 
@@ -43,7 +40,7 @@ Règle appliquée sur `main` : pull request obligatoire avant fusion, push forc�
 
 ![Règle de protection de la branche main](screenshots_rapport/ruleset.png)
 
-Preuve du refus de push direct sur `main` : [MESSAGE D'ERREUR DU PUSH REFUSÉ]
+Refus du push direct : la règle « Require a pull request before merging » est active (voir capture). Toutes les modifications de `main` sont passées par des pull requests.
 
 ---
 
@@ -181,7 +178,7 @@ La clé reste dans l'historique Git, donc Gitleaks échoue toujours. Réécrire 
 # PAPERVAULT_API_KEY : clé révoquée chez le fournisseur le 2026-12-08 (étape simulée).
 # Retirée du code (lecture depuis une variable d'environnement), mais toujours présente dans l'historique Git.
 # Réécrire l'historique n'apporterait rien : la clé est publiée et révoquée.
-# Responsable : M. · Ticket : SEC-001
+# Responsable : équipe sécurité NexaNotes · Ticket : SEC-001
 4fbf0474a66cf90b7267ba604c682e1ca8bd8787:app/config.py:generic-api-key:8
 ```
 
@@ -196,5 +193,94 @@ Lors de la vérification, la règle « Require status checks to pass » de `main
 La règle a été activée avec trois status checks obligatoires : `build-test`, `sast` et `secrets`. Une pull request ne peut désormais être fusionnée dans `main` que si ces trois jobs sont verts. La pull request #4 a été fusionnée avec 4 checks réussis.
 
 ![Status checks obligatoires sur main](screenshots_rapport/tp2_checks.png)
+
+---
+
+# Jour 2 · Dépendances, image et infrastructure as code
+
+## TP 3 · Dépendances, image et politique (08/12/2026)
+
+### Étape 1 · Job sca (Trivy, système de fichiers)
+
+Le job `sca` analyse les dépendances déclarées dans `requirements.txt` avec l'action Trivy, épinglée par SHA (`aquasecurity/trivy-action@57a97c7… # v0.35.0`). Options : `scanners: vuln`, `severity: CRITICAL,HIGH`, `ignore-unfixed: true` (les CVE sans correctif ne bloquent pas) et `exit-code: "1"` (quality gate bloquant).
+
+**Question : pourquoi épingler l'action par SHA plutôt que par tag ?**
+Un tag (`v0.35.0`) est une étiquette déplaçable : la personne qui contrôle le dépôt de l'action, ou un attaquant qui a volé ses accès, peut la faire pointer vers un autre code, éventuellement malveillant. Le pipeline l'exécuterait sans que rien ne change dans `ci.yml`. Un SHA désigne un commit précis et immuable : on exécute toujours exactement le code vérifié. C'est une protection contre les attaques de la chaîne d'approvisionnement (supply chain). Le commentaire `# v0.35.0` garde la version lisible.
+
+### Étape 2 · Job image-scan (Trivy, image Docker)
+
+Le job `image-scan` (`needs: build-test`) reconstruit l'image, chaque job tournant sur une machine séparée, puis la scanne avec la même action (`scan-type: image`, `scanners: vuln,misconfig,secret`). Il analyse tout ce qui est réellement installé dans l'image : système Debian, Python, bibliothèques, configuration et secrets.
+
+![Jobs sca et image-scan en échec (avant)](screenshots_rapport/tp3_avant.png)
+
+### Étape 3 · Résultats avant correction
+
+**sca** : 6 CVE (5 HIGH, 1 CRITICAL).
+
+| Bibliothèque | CVE | Gravité | Version installée | Version corrigée |
+|---|---|---|---|---|
+| flask | CVE-2023-30861 | HIGH | 2.2.2 | 2.3.2 / 2.2.5 |
+| gunicorn | CVE-2024-1135 | HIGH | 20.0.4 | 22.0.0 |
+| gunicorn | CVE-2024-6827 | HIGH | 20.0.4 | 22.0.0 |
+| pyyaml | CVE-2020-14343 | CRITICAL | 5.3.1 | 5.4 |
+| werkzeug | CVE-2023-25577 | HIGH | 2.2.2 | 2.2.3 |
+| werkzeug | CVE-2024-34069 | HIGH | 2.2.2 | 3.0.3 |
+
+![Résultats sca](screenshots_rapport/tp3_sca.png)
+
+**image-scan** :
+- système Debian 13.8 : 161 CVE (159 HIGH, 2 CRITICAL), dont une grande partie dans `linux-libc-dev`, un paquet de compilation inutile à l'exécution ;
+- bibliothèques Python de l'image : 12 CVE (11 HIGH, 1 CRITICAL). L'image contient plus de paquets que `requirements.txt` : outils fournis par l'image de base et dépendances transitives ;
+- configuration : 1 HIGH, DS-0002 (aucune instruction `USER`, le conteneur tourne en root). Le `Dockerfile` lui-même était présent dans l'image (`app/Dockerfile`), signe que `COPY . .` copiait tout le projet ;
+- secrets : 0.
+
+![Résultats image-scan](screenshots_rapport/tp3_image_scan.png)
+
+### Étape 4 · Politique de sécurité
+
+`SECURITY-POLICY.md` définit ce qui bloque (Critical et High corrigeables, Semgrep ERROR, tout secret), les délais de correction par gravité, le format et la validation des exceptions (`.trivyignore`, `.gitleaksignore`, `nosemgrep`, `.checkov.yaml`, avec justification, responsable, ticket et date d'expiration) et les interdits. Elle est cohérente avec les options des jobs : Medium et Low sont informatifs, car filtrés par `severity: CRITICAL,HIGH` ; les CVE sans correctif ne bloquent pas (`ignore-unfixed: true`) ; la vérification CISA KEV / EPSS est manuelle, car aucun job ne l'automatise.
+
+### Étape 5 · Correction des dépendances
+
+| Bibliothèque | Avant | Après |
+|---|---|---|
+| flask | 2.2.2 | 3.1.3 |
+| werkzeug | 2.2.2 | 3.1.9 |
+| pyyaml | 5.3.1 | 6.0.4 |
+| requests | 2.25.0 | 2.34.2 |
+| gunicorn | 20.0.4 | 27.0.1 |
+
+Werkzeug 3 impose Flask 3 : la correction de CVE-2024-34069 impliquait une migration majeure. `requests` n'était signalé par aucune CVE HIGH ou CRITICAL, mais il a été mis à jour, car il imposait d'anciennes versions de ses propres dépendances (dépendances transitives) et ses CVE Medium relèvent du délai de 90 jours de la politique. Tests : `8 passed`. Job `sca` : vert.
+
+![sca vert après correction](screenshots_rapport/tp3_sca_vert.png)
+
+### Étape 6 · Durcissement du Dockerfile
+
+- image de base `python:3.12-slim` ;
+- build multi-étapes : dépendances installées dans un environnement virtuel (`/opt/venv`) lors d'une étape de build, seul cet environnement étant copié dans l'image finale ;
+- application des correctifs de sécurité Debian dans l'image finale (`apt-get update && apt-get upgrade`, puis suppression des listes de paquets) ;
+- utilisateur non root `appuser` (UID 10001, sans shell de connexion) ; la base SQLite est écrite dans `/data`, seul dossier modifiable par cet utilisateur ;
+- `.dockerignore` excluant `.git`, `.venv`, `tests/`, `*.db`, `.env`, ainsi que les fichiers inutiles en production (`.github/`, `infra/`, `k8s/`, `rules/`, `*.md`, `Dockerfile`…). L'exclusion de `.git` est essentielle : l'historique contient encore la clé `PAPERVAULT_API_KEY`.
+
+Compromis : `apt-get upgrade` rend l'image moins reproductible (deux constructions à des dates différentes peuvent différer). L'alternative est d'épingler l'image de base par son empreinte (`python:3.12-slim@sha256:…`) et de la mettre à jour régulièrement.
+
+### Étape 7 · Exception datée
+
+`.trivyignore` contient, en commentaire, l'exception qui aurait été posée pour CVE-2024-34069 si la migration vers Flask 3 avait été impossible : justification, mesures compensatoires (débogueur Werkzeug jamais activé hors poste de développement), responsable, validation par le responsable sécurité, ticket et date d'expiration (`CVE-2024-34069 exp:2027-01-31`, dans la limite de 90 jours fixée par la politique pour une exception High). La CVE étant corrigée, la ligne reste commentée.
+
+### Bilan avant / après
+
+| Scan | Avant | Après |
+|---|---|---|
+| `sca` (dépendances déclarées) | 6 (5 HIGH, 1 CRITICAL) | 0 |
+| `image-scan` : système Debian | 161 (159 HIGH, 2 CRITICAL) | 0 |
+| `image-scan` : bibliothèques Python | 12 (11 HIGH, 1 CRITICAL) | 0 |
+| `image-scan` : configuration (DS-0002) | 1 HIGH | 0 |
+
+Étapes intermédiaires de l'image : 174 problèmes avant ; 7 HIGH Debian après l'image slim, le build multi-étapes et l'utilisateur non root ; 0 après application des correctifs Debian.
+
+Les jobs `sca` et `image-scan` ont été ajoutés aux status checks obligatoires de `main`.
+
+![Status checks obligatoires](screenshots_rapport/tp3_checks.png)
 
 ---
