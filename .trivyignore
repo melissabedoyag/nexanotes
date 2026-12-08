@@ -21,7 +21,7 @@
 #     ni de debug=True dans les environnements partagés) ;
 #   - serveur de développement limité à 127.0.0.1.
 #
-# Responsable : Melissa BEDOYA GARCIA
+# Responsable : développeur référent de l'équipe NexaNotes
 # Validation  : responsable sécurité (gravité HIGH, cf. SECURITY-POLICY.md)
 # Ticket      : SEC-002 (migration vers Flask 3)
 # Expiration  : 2027-01-31, dans la limite de 90 jours fixée par la politique
