@@ -1,5 +1,5 @@
 # PAPERVAULT_API_KEY : clé révoquée chez le fournisseur le 2026-12-08 (étape simulée).
 # Retirée du code (lecture depuis une variable d'environnement), mais toujours présente dans l'historique Git.
 # Réécrire l'historique n'apporterait rien : la clé est publiée et révoquée.
-# Responsable : M. · Ticket : SEC-001
+# Responsable : équipe sécurité NexaNotes · Ticket : SEC-001
 4fbf0474a66cf90b7267ba604c682e1ca8bd8787:app/config.py:generic-api-key:8
