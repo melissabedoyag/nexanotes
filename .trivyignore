@@ -1,0 +1,32 @@
+# ============================================================================
+# EXCEPTION NON ACTIVE : rédigée en commentaire.
+# La migration vers Flask 3.1.3 / Werkzeug 3.1.9 a été réalisée et la CVE est
+# corrigée. Voici l'exception qui aurait été posée si cette migration avait
+# été impossible à court terme.
+# ============================================================================
+#
+# Identifiant : CVE-2024-34069 (werkzeug 2.2.2, gravité HIGH)
+# Correctif   : werkzeug 3.0.3, qui impose une migration majeure vers Flask 3.
+# Risque      : exécution de code sur la machine d'un développeur via le
+#               débogueur interactif de Werkzeug.
+#
+# Justification :
+#   - migration Flask 2 -> 3 impossible avant l'échéance de livraison
+#     (changements incompatibles à adapter et à tester) ;
+#   - la faille concerne le débogueur, utilisé uniquement en développement :
+#     en production, l'application tourne avec gunicorn, débogueur désactivé.
+#
+# Mesures compensatoires :
+#   - débogueur jamais activé hors poste de développement (pas de FLASK_DEBUG
+#     ni de debug=True dans les environnements partagés) ;
+#   - serveur de développement limité à 127.0.0.1.
+#
+# Responsable : Melissa BEDOYA GARCIA
+# Validation  : responsable sécurité (gravité HIGH, cf. SECURITY-POLICY.md)
+# Ticket      : SEC-002 (migration vers Flask 3)
+# Expiration  : 2027-01-31, dans la limite de 90 jours fixée par la politique
+#               pour une exception HIGH. À expiration, le job sca échoue de
+#               nouveau et l'exception doit être corrigée ou revalidée.
+#
+# Ligne qui aurait été active (sans le # initial) :
+# CVE-2024-34069 exp:2027-01-31
