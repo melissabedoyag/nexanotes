@@ -1,0 +1,22 @@
+# Exclusions demandées par le sujet
+.git
+.venv
+tests/
+*.db
+.env
+
+# Autres fichiers inutiles ou sensibles en production
+.github/
+__pycache__/
+*.pyc
+.pytest_cache/
+*.sarif
+report.xml
+screenshots_rapport/
+infra/
+k8s/
+rules/
+*.md
+Dockerfile
+.dockerignore
+.gitleaksignore
