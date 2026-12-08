@@ -23,8 +23,9 @@ TP2 jour 1 12/08/2026
 ajout des jobs sast (Semgrep) et secrets (Gitleaks).
 Les deux jobs doivent échouer : NexaNotes contient volontairement des failles
 
-Findings Semgrep (règle, fichier:ligne, décision, justification) :
-Findings Gitleaks (règle, fichier, décision, justification) :
+Étape 2:
+
+![jobs sast et secrets](screenshots_rapport/jobs.png)
 
 
 Le job `secrets` lance Gitleaks (`ghcr.io/gitleaks/gitleaks:v8.28.0`) sur tout l'historique Git du dépôt.
@@ -38,9 +39,13 @@ Cette option masque la valeur des secrets dans le log. Sans elle, le secret dét
 ### Remarque
 La pull request a été fusionnée alors que `sast` et `secrets` étaient en échec, car seul `build-test` était alors un status check obligatoire. Cela montre l'intérêt de l'étape 6 : sans status checks obligatoires, un contrôle de sécurité qui échoue n'empêche pas la fusion.
 
-Etape 3
+Etape 3 lire
+
+![Étape 3 : lecture des échecs](screenshots_rapport/erreurs.png)
 
 Etape 4 Correction du code
+
+![Étape 4 : correction](screenshots_rapport/correction.png)
 
 #### 1. Recherche (`/notes/search`) : injection SQL
 
@@ -89,6 +94,8 @@ Lors d'un premier essai, le fichier `app/routes.py` n'avait pas été enregistr�
 
 Etape 5: Traitement du secret `PAPERVAULT_API_KEY`
 
+![Étape 5 : traitement de la clé PAPERVAULT_API_KEY](screenshots_rapport/cle.png)
+
 Gitleaks a détecté la clé `PAPERVAULT_API_KEY`, écrite en dur dans `app/config.py` (ligne 8) et présente dans l'historique Git. La clé est traitée comme réelle : une clé poussée sur un dépôt doit être considérée comme compromise, car elle a pu être copiée.
 
 #### 1. Révocation (étape simulée)
@@ -123,7 +130,14 @@ La clé n'est plus dans le code : elle est fournie par l'environnement d'exécut
 
 La clé reste dans l'historique Git, donc Gitleaks échoue toujours. Réécrire l'historique n'apporterait rien, puisque la clé a déjà été publiée et qu'elle est révoquée. Le finding est donc déclaré comme connu et traité dans `.gitleaksignore`, avec son empreinte et un commentaire de justification.
 
-[à compléter : empreinte du finding et contenu du fichier `.gitleaksignore`]
+GITLEAKS IGNORE ETAPE
+
+![Étape 5 : GITLEAKIGNORE](screenshots_rapport/vert_gitleaks.png)
+
+Etape 6
+Lors de la vérification de l'étape 6, la règle "Require status checks to pass" n'était pas activée : aucun check n'était obligatoire. Elle a été activée avec build-test, sast et secrets
+
+![Étape 6: ](screenshots_rapport/tp2_checks.png.png)
 
 ################################################################
 
