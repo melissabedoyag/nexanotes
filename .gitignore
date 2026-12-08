@@ -6,3 +6,5 @@ __pycache__/
 *.sarif
 sbom*.json
 zap-report.*
+.env
+report.xml
