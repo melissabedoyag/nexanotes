@@ -382,3 +382,79 @@ Le job `iac` a été ajouté aux status checks obligatoires de `main`. Lors de c
 | `k8s/` (Kubernetes) | 71 réussis, **19 échecs** | 89 réussis, **0 échec** (1 contrôle écarté et justifié) |
 
 ---
+
+# Jour 3 · DAST et SBOM 
+
+## TP 5 · Scan DAST de NexaNotes (09/12/2026)
+
+Le DAST (Dynamic Application Security Testing) teste l'application en fonctionnement, en lui envoyant des requêtes comme le ferait un attaquant. Il complète le SAST, qui analyse le code sans l'exécuter. L'outil utilisé est ZAP (Zed Attack Proxy).
+
+### Étapes 1 et 2 · Démarrer NexaNotes et scan ZAP en observation
+
+Le job `dast` (`needs: image-scan`) construit l'image, démarre NexaNotes sur le runner et attend que `/health` réponde, puis lance le scan de base de ZAP (`zap-baseline.py`). L'option `-I` empêche l'échec sur les avertissements : on observe d'abord. Le rapport `zap-report.html` est publié en artefact, avec `if: always()`.
+
+Deux ajouts par rapport à la commande du sujet :
+- un dernier appel à `/health` après la boucle d'attente : si l'application ne démarre jamais, le job échoue clairement, au lieu de scanner une application absente et de passer au vert ;
+- `chmod a+w` sur le dossier partagé : dans son conteneur, ZAP tourne avec un utilisateur différent de celui du runner, et ne pourrait pas écrire son rapport sans ce droit.
+
+![Job dast en mode observation](screenshots_rapport/tp5_observation.png)
+
+### Étape 3 · Lecture du rapport
+
+Bilan : 0 échec, 3 avertissements, 65 contrôles réussis.
+
+| Règle | Alerte | Risque | Confiance | Correction envisagée |
+|---|---|---|---|---|
+| 10038 | Content Security Policy (CSP) Header Not Set | Medium | High | En-tête `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'` |
+| 10063 | Permissions Policy Header Not Set | Low | Medium | En-tête `Permissions-Policy` désactivant caméra, micro et géolocalisation |
+| 10049 | Storable and Cacheable Content | Informational | Medium | En-tête `Cache-Control: no-store` |
+
+**Limite constatée : ZAP n'a presque rien exploré.** Toutes les alertes portent sur des pages 404 (`/`, `/robots.txt`, `/sitemap.xml`), et ZAP signale : *Job spider error accessing URL http://localhost:5000 status code returned : 404 expected 200*. Le spider de ZAP découvre les pages en suivant les liens à partir de `/`. Or NexaNotes est une API : la page d'accueil n'existe pas et il n'y a aucun lien à suivre. Les vraies routes (`/notes`, `/notes/search`, `/notes/import`) n'ont donc pas été testées. Le scan de base vérifie les en-têtes HTTP, mais ne teste pas réellement l'API : un job vert ne prouve pas que l'application est sûre. Le scan d'API proposé en bonus (`zap-api-scan.py` avec `openapi.yaml`) répond à cette limite, puisqu'il connaît toutes les routes grâce à la description de l'API.
+
+### Étape 4 · Mode bloquant
+
+Le fichier `rules.tsv` fourni a été placé à la racine du dépôt, et l'option `-c rules.tsv` ajoutée à la commande. Il classe les règles :
+
+| Règle | Action | Problème |
+|---|---|---|
+| 10038 | FAIL | En-tête CSP absent |
+| 10020 | FAIL | En-tête anti-clickjacking absent |
+| 10021 | FAIL | En-tête X-Content-Type-Options absent |
+| 10010 | WARN | Cookie sans HttpOnly |
+| 10036 | WARN | Le serveur révèle sa version |
+| 10096 | IGNORE | Divulgation d'horodatage |
+
+L'option `-I` est conservée : elle ignore seulement les avertissements (WARN), les règles FAIL font toujours échouer le scan. Résultat : `FAIL-NEW: 1` (règle 10038), le job `dast` échoue comme attendu. Les règles 10020 et 10021 ne sont pas déclenchées, car elles ne s'appliquent pas aux pages d'erreur, seules pages analysées.
+
+![Job dast en mode bloquant (échec)](screenshots_rapport/tp5_bloquant.png)
+
+### Étape 5 · Correction : en-têtes de sécurité
+
+Une fonction `@app.after_request` dans `create_app` (`app/__init__.py`) ajoute les en-têtes suivants à toutes les réponses, pages d'erreur comprises :
+
+| En-tête | Valeur | Rôle |
+|---|---|---|
+| Content-Security-Policy | `default-src 'none'; frame-ancestors 'none'` | Interdit tout chargement de ressource et l'affichage dans un cadre (adapté à une API JSON) |
+| X-Frame-Options | `DENY` | Protection contre le clickjacking (anciens navigateurs) |
+| X-Content-Type-Options | `nosniff` | Empêche le navigateur de deviner le type d'un contenu |
+| Permissions-Policy | `camera=(), microphone=(), geolocation=()` | Désactive les fonctions sensibles du navigateur |
+| Referrer-Policy | `no-referrer` | N'envoie pas l'adresse d'origine aux autres sites |
+| Cache-Control | `no-store` | Interdit la mise en cache des réponses |
+
+Les en-têtes sont définis dans un dictionnaire `SECURITY_HEADERS`. Le test `test_security_headers` vérifie chacun d'eux sur une page normale (`/health`) et sur une page 404, puisque ce sont les pages analysées par ZAP. Résultat : `9 passed`.
+
+Une CSP aussi stricte (`default-src 'none'`) convient parce que NexaNotes ne renvoie que du JSON. Un site avec des pages HTML, du CSS et des scripts nécessiterait une politique plus souple.
+
+Résultat du DAST après correction : `FAIL-NEW: 0`, 2 avertissements non bloquants, 66 contrôles réussis. Le job `dast` repasse au vert.
+
+![Job dast vert après correction](screenshots_rapport/tp5_vert.png)
+
+### Bilan avant / après
+
+| | Observation (étape 2) | Mode bloquant (étape 4) | Après correction (étape 5) |
+|---|---|---|---|
+| FAIL | 0 | 1 (10038) | **0** |
+| WARN | 3 | 2 | 2 |
+| PASS | 65 | 65 | 66 |
+
+---
