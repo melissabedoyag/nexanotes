@@ -458,3 +458,114 @@ Résultat du DAST après correction : `FAIL-NEW: 0`, 2 avertissements non bloqua
 | PASS | 65 | 65 | 66 |
 
 ---
+
+## TP 6 · SBOM de NexaNotes (09/12/2026)
+
+Un SBOM (Software Bill of Materials) est l'inventaire complet des composants livrés : paquets du système, bibliothèques, avec leurs versions et leurs identifiants. Il permet de savoir immédiatement si une nouvelle vulnérabilité concerne le logiciel. Outils utilisés : Syft pour générer le SBOM, au format CycloneDX (JSON), et Grype pour l'analyser.
+
+Sans Docker sur le poste de travail, les étapes 1 à 4 ont été réalisées directement dans le pipeline, dans un job `sbom` (`needs: image-scan`).
+
+### Étape 1 · Génération du SBOM
+
+```
+docker build -t nexanotes:1.0.0 .
+docker save nexanotes:1.0.0 -o image.tar
+docker run --rm -v "$PWD:/work" anchore/syft:v1.38.0 \
+  docker-archive:/work/image.tar -o cyclonedx-json=/work/sbom.cdx.json
+```
+
+### Étape 2 · Exploration
+
+```
+jq '.components | length' sbom.cdx.json
+jq -r '.components[] | select(.type=="library") | .purl' sbom.cdx.json | grep pypi
+```
+
+**Nombre total de composants : 2 818.** Ce nombre dépasse largement celui des paquets : Syft inventorie aussi les paquets Debian du système et certains fichiers de l'image.
+
+**Paquets Python : 15** (16 lignes, `pip` apparaissant deux fois).
+
+| Paquet | Version | Origine |
+|---|---|---|
+| flask | 3.1.3 | Déclaré dans `requirements.txt` |
+| werkzeug | 3.1.9 | Déclaré |
+| pyyaml | 6.0.4 | Déclaré |
+| requests | 2.34.2 | Déclaré |
+| gunicorn | 27.0.1 | Déclaré |
+| blinker | 1.9.0 | Transitif, via Flask |
+| click | 8.5.1 | Transitif, via Flask |
+| itsdangerous | 2.2.0 | Transitif, via Flask |
+| jinja2 | 3.1.6 | Transitif, via Flask |
+| markupsafe | 3.0.4 | Transitif de second niveau, via Jinja2 (lui-même dépendance de Flask) |
+| certifi | 2026.11.20 | Transitif, via requests |
+| charset-normalizer | 3.5.3 | Transitif, via requests |
+| idna | 3.21 | Transitif, via requests |
+| urllib3 | 2.8.0 | Transitif, via requests |
+| pip (×2) | 25.0.1 | Outil d'installation, livré avec Python |
+
+**Bilan : 5 paquets déclarés, 9 dépendances transitives**, soit près des deux tiers des bibliothèques livrées, que personne n'a choisies explicitement.
+
+**Composant surprenant : `pip`, présent deux fois.** Une copie vient du Python système de l'image de base, l'autre de l'environnement virtuel `/opt/venv`. `pip` ne sert qu'à installer des paquets : il est inutile à l'exécution de NexaNotes, mais il est livré en production. Un attaquant qui prendrait le contrôle du conteneur pourrait s'en servir pour installer ses propres outils, et chaque vulnérabilité de pip concerne l'image (6 sont signalées par Grype). Correction proposée : retirer pip de l'image finale.
+
+### Étape 3 · Analyse avec Grype et comparaison avec Trivy
+
+```
+docker run --rm -v "$PWD:/work" anchore/grype:v0.104.0 \
+  sbom:/work/sbom.cdx.json --fail-on high
+```
+
+| Gravité | Lignes | Dont avec un correctif disponible |
+|---|---|---|
+| Critical | 0 | — |
+| High | 57 (16 CVE distinctes) | 0 : toutes marquées `won't fix` par Debian |
+| Medium | 68 | 15 |
+| Low | 12 | 3 |
+| Negligible | 55 | 2 |
+| **Total** | **192** | **20** |
+
+Une même CVE apparaît sur plusieurs lignes lorsqu'elle touche plusieurs paquets issus d'un même logiciel (par exemple, les 9 paquets de `util-linux`). Le job échoue à cause des 57 lignes High, alors qu'aucune n'a de correctif.
+
+| | Trivy (`image-scan`) | Grype (`sbom`) |
+|---|---|---|
+| High ou Critical avec correctif | 0 | 0 |
+| High ou Critical sans correctif | Ignorées (`ignore-unfixed: true`) | 57 lignes, comptées et bloquantes |
+| Verdict | Vert | Rouge |
+
+**Conclusion : les deux outils ne se contredisent pas.** Aucun ne trouve de vulnérabilité grave corrigeable. La différence vient de leur réglage : Trivy ignore les vulnérabilités sans correctif, Grype les compte. Le résultat dépend autant des options que de l'outil.
+
+Grype apporte deux informations supplémentaires :
+- l'interpréteur Python lui-même (`python 3.12.16`) présente 14 vulnérabilités, de gravité Medium au plus, corrigées seulement dans des versions plus récentes de Python : leur correction demanderait une migration de version ;
+- `pip 25.0.1` présente 6 vulnérabilités (Medium et Low), corrigées dans des versions plus récentes, ce qui confirme l'intérêt de le retirer de l'image.
+
+La probabilité d'exploitation (EPSS) des vulnérabilités High est inférieure à 1 % pour toutes, ce qui confirme un risque réel faible.
+
+### Étape 4 · Intégration au pipeline
+
+Le job `sbom` génère le SBOM, l'explore, l'analyse et publie `sbom.cdx.json` en artefact (`actions/upload-artifact`, avec `if: always()`).
+
+Pour appliquer la même règle que `SECURITY-POLICY.md` (les vulnérabilités sans correctif ne sont pas bloquantes, mais suivies) et que le job Trivy, l'option `--only-fixed` a été ajoutée à Grype : seules les vulnérabilités High ou Critical corrigeables bloquent le pipeline. Les autres restent visibles dans le log et dans le SBOM publié. Le job `sbom` est vert.
+
+![Pipeline vert avec le job sbom](screenshots_rapport/tp6_vert.png)
+
+### Étape 5 · Épinglage des actions
+
+Les 15 utilisations d'actions du workflow, soit 5 actions différentes (`actions/checkout`, `actions/setup-python`, `github/codeql-action/upload-sarif`, `aquasecurity/trivy-action`, `actions/upload-artifact`), sont épinglées par SHA complet, avec la version en commentaire. Vérification :
+
+```
+grep -n "uses:" .github/workflows/ci.yml | grep -v "@[0-9a-f]\{40\}"
+```
+
+Cette commande n'affiche rien : aucune action n'est référencée par un simple tag.
+
+Le SHA a été contrôlé avec la commande proposée par le sujet :
+
+```
+git ls-remote https://github.com/actions/checkout.git refs/tags/v7.0.1
+3d3c42e5aac5ba805825da76410c181273ba90b1        refs/tags/v7.0.1
+```
+
+Il correspond exactement à celui du workflow.
+
+Limite : les images Docker utilisées dans le pipeline (`semgrep/semgrep`, `ghcr.io/zaproxy/zaproxy:stable`, `anchore/syft:v1.38.0`, `anchore/grype:v0.104.0`, `ghcr.io/gitleaks/gitleaks:v8.28.0`) ne sont pas des actions, mais présentent le même risque : un tag peut être déplacé. `semgrep/semgrep` et `zaproxy:stable` sont même des tags mouvants par définition. Les épingler par empreinte (`@sha256:…`) apporterait la même protection aux conteneurs.
+
+---
