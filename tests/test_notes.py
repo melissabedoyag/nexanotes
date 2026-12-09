@@ -45,3 +45,13 @@ def test_search_injection(client):
 def test_import_yaml_invalide(client):
     r = client.post("/notes/import", data="- title: [non fermé")
     assert r.status_code == 400
+
+
+
+def test_security_headers(client):
+    from app import SECURITY_HEADERS
+
+    for url in ["/health", "/page-inexistante"]:
+        r = client.get(url)
+        for name, value in SECURITY_HEADERS.items():
+            assert r.headers.get(name) == value, f"{name} absent ou incorrect sur {url}"
