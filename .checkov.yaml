@@ -1,0 +1,14 @@
+# Contrôles Checkov écartés pour NexaNotes : une ligne par contrôle, avec justification et ticket.
+skip-check:
+  # Réplication inter-régions : le bucket ne contient que des exports régénérables à la demande
+  # depuis la base de données. Leur perte n'a pas d'impact durable. Ticket SEC-010.
+  - CKV_AWS_144
+  # Notifications d'événements S3 : aucun traitement ne réagit aux dépôts d'exports ; les accès
+  # sont déjà tracés par la journalisation (CKV_AWS_18). Ticket SEC-011.
+  - CKV2_AWS_62
+  # Groupe de sécurité non rattaché : l'instance d'administration qui l'utilise est gérée dans un
+  # autre module Terraform, hors du périmètre de cet extrait. Ticket SEC-012.
+  - CKV2_AWS_5
+  # Image par empreinte (digest) : l'empreinte n'existe qu'après publication dans le registre ;
+  # elle est injectée par le pipeline de déploiement. Le tag 1.0.0 est fixe. Ticket SEC-013.
+  - CKV_K8S_43
