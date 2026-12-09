@@ -50,13 +50,6 @@ Refus du push direct : la règle « Require a pull request before merging » est
 
 Le job `sast` s'exécute dans le conteneur `semgrep/semgrep` et lance Semgrep avec les règles publiques `p/python` et les règles maison du dossier `rules/`. Avec `--severity ERROR --error`, seules les règles de gravité ERROR sont retenues, et le job échoue si l'une d'elles est déclenchée (quality gate bloquant). Le rapport SARIF est publié dans l'onglet Security avec `if: always()`, pour être publié même quand le scan échoue. Le droit `security-events: write` est donné à ce job seulement (moindre privilège).
 
-**Question : que cherchent les deux règles maison ?**
-
-| Règle | Gravité | Ce qu'elle détecte | Risque |
-|---|---|---|---|
-| `unsafe-yaml-load` (`rules/yaml-load.yml`) | ERROR | Appel à `yaml.load` sans chargeur sûr (`SafeLoader` ou `CSafeLoader`) | Un YAML piégé peut créer des objets Python et exécuter du code sur le serveur (exécution de code à distance) |
-| `sqli-string-concat` (`rules/sqli.yml`) | ERROR | Requête SQL passée à `execute()` et construite par concaténation (`+`) ou par f-string | Injection SQL : une entrée utilisateur peut modifier la requête |
-
 ### Étape 2 · Job secrets (Gitleaks)
 
 ![Jobs sast et secrets](screenshots_rapport/jobs.png)
@@ -182,7 +175,7 @@ La clé reste dans l'historique Git, donc Gitleaks échoue toujours. Réécrire 
 4fbf0474a66cf90b7267ba604c682e1ca8bd8787:app/config.py:generic-api-key:8
 ```
 
-L'empreinte combine le commit où la clé a été ajoutée, le fichier, la règle Gitleaks et la ligne. Elle ne masque que ce finding précis : un nouveau secret serait toujours détecté. Le job `secrets` passe au vert.
+Le job `secrets` passe au vert.
 
 ![Pipeline vert après déclaration du finding](screenshots_rapport/vert_gitleaks.png)
 
@@ -282,5 +275,110 @@ Compromis : `apt-get upgrade` rend l'image moins reproductible (deux constructio
 Les jobs `sca` et `image-scan` ont été ajoutés aux status checks obligatoires de `main`.
 
 ![Status checks obligatoires](screenshots_rapport/tp3_checks.png)
+
+---
+
+## TP 4 · Scans IaC bloquants (09/12/2026)
+
+L'infrastructure de NexaNotes est décrite sous forme de code (Infrastructure as Code) : Terraform pour AWS (`infra/main.tf` : groupe de sécurité et bucket S3) et manifestes Kubernetes (`k8s/` : Deployment, Service). Checkov analyse ces fichiers et signale les mauvaises configurations de sécurité.
+
+### Étape 1 · Checkov en local
+
+```
+checkov -d infra/ --compact
+checkov -d k8s/ --framework kubernetes --compact
+```
+
+| Dossier | Contrôles réussis | Contrôles en échec (avant) |
+|---|---|---|
+| `infra/` (Terraform) | 9 | **12** |
+| `k8s/` (Kubernetes) | 71 | **19** |
+
+Checkov a été installé dans un environnement virtuel séparé, hors du dépôt, pour ne pas modifier les versions des dépendances de l'application.
+
+### Étape 2 · Job iac
+
+Le job `iac` installe Checkov dans une version fixe (`checkov==3.4.14`, pour des résultats reproductibles) et lance `checkov -d infra/ -d k8s/`. Checkov renvoie un code de sortie non nul dès qu'un contrôle échoue : le job échoue, comme demandé.
+
+![Job iac en échec (avant)](screenshots_rapport/tp4_avant.png)
+
+### Étape 3 · Correction de Terraform
+
+**Groupe de sécurité**
+
+| Avant | Après | Contrôle |
+|---|---|---|
+| SSH ouvert à tout Internet (`0.0.0.0/0`) | SSH limité à la variable `admin_cidr` (plage du réseau d'administration) | CKV_AWS_24 |
+| Règle de sortie sans description | Description sur chaque règle | CKV_AWS_23 |
+| Sortie vers tout, tous ports et protocoles (`-1`) | Sortie limitée au port 443 (HTTPS) | CKV_AWS_382 |
+
+**Bucket S3 des exports**
+
+| Correction | Contrôle |
+|---|---|
+| Suppression de l'ACL `public-read` | CKV_AWS_20 |
+| Blocage de l'accès public (`aws_s3_bucket_public_access_block`, 4 options activées) | CKV2_AWS_6 |
+| Chiffrement par une clé KMS dédiée, avec rotation automatique et politique de clé définie | CKV_AWS_145 |
+| Versioning activé (protection contre la suppression accidentelle et les rançongiciels) | CKV_AWS_21 |
+| Cycle de vie : exports supprimés après 90 jours, anciennes versions après 30 jours, envois interrompus après 7 jours | CKV2_AWS_61 |
+| Journalisation des accès vers un bucket de journaux dédié, passé en variable (`access_logs_bucket`) | CKV_AWS_18 |
+
+Choix de conception : le bucket de journaux est passé en variable plutôt que créé dans ce fichier. En pratique, les journaux sont centralisés dans un bucket géré à part ; le créer ici aurait imposé de durcir aussi ce second bucket. Les descriptions des règles du groupe de sécurité sont écrites sans accents ni apostrophes, caractères refusés par AWS.
+
+Résultat : 25 contrôles réussis, 3 en échec, tous hors du périmètre demandé et traités à l'étape 5.
+
+### Étape 4 · Durcissement du Deployment Kubernetes
+
+Objectif : le profil **restricted** des Pod Security Standards.
+
+| Réglage | Rôle | Contrôles |
+|---|---|---|
+| `privileged: false` (au lieu de `true`) | Le conteneur n'a plus les droits de la machine hôte | CKV_K8S_16 |
+| `allowPrivilegeEscalation: false` | Un processus ne peut pas obtenir plus de droits que son parent | CKV_K8S_20 |
+| `runAsNonRoot: true`, `runAsUser: 10001` | Utilisateur non root, UID élevé, identique à l'utilisateur `appuser` du Dockerfile | CKV_K8S_23, CKV_K8S_40 |
+| `readOnlyRootFilesystem: true` | Système de fichiers en lecture seule ; seuls `/data` et `/tmp` sont inscriptibles (volumes `emptyDir`) | CKV_K8S_22 |
+| `capabilities.drop: [ALL]` | Toutes les capacités Linux retirées, dont NET_RAW | CKV_K8S_28, CKV_K8S_37 |
+| `seccompProfile: RuntimeDefault` | Filtre des appels système | CKV_K8S_31 |
+| Contexte de sécurité au niveau du pod et du conteneur | Défense en profondeur | CKV_K8S_29 |
+| `automountServiceAccountToken: false` | Aucun jeton d'accès à l'API Kubernetes injecté dans le conteneur | CKV_K8S_38 |
+| `requests` et `limits` (CPU, mémoire) | Ressources réservées et plafonnées, contre l'épuisement du nœud | CKV_K8S_10 à 13 |
+| Sondes `readinessProbe` et `livenessProbe` sur `/health` | Trafic envoyé seulement à un conteneur prêt ; redémarrage s'il ne répond plus | CKV_K8S_8, CKV_K8S_9 |
+| `image: nexanotes:1.0.0` (au lieu de `latest`) | Version fixe et identifiable | CKV_K8S_14 |
+
+**NetworkPolicy** (`k8s/networkpolicy.yaml`, CKV2_K8S_6) : en entrée, seul le port 5000 est autorisé, depuis le contrôleur d'entrée (`ingress-nginx`) ; en sortie, seuls le DNS (port 53) et HTTPS (port 443) sont autorisés.
+
+Limite connue : les volumes `emptyDir` sont effacés au redémarrage du pod, et chacun des 2 réplicas possède sa propre base SQLite. Une production réelle nécessiterait une base partagée (par exemple PostgreSQL).
+
+Résultat : 89 contrôles réussis, 1 en échec (CKV_K8S_43), traité à l'étape 5.
+
+### Étape 5 · Contrôles écartés (`.checkov.yaml`)
+
+| Contrôle | Exigence | Justification | Ticket |
+|---|---|---|---|
+| CKV_AWS_144 | Réplication du bucket dans une autre région | Exports régénérables à la demande depuis la base de données : leur perte n'a pas d'impact durable | SEC-010 |
+| CKV2_AWS_62 | Notifications d'événements S3 | Aucun traitement ne réagit aux dépôts d'exports ; les accès sont déjà tracés par la journalisation (CKV_AWS_18) | SEC-011 |
+| CKV2_AWS_5 | Groupe de sécurité rattaché à une ressource | La machine d'administration est gérée dans un autre module Terraform, hors du périmètre de cet extrait | SEC-012 |
+| CKV_K8S_43 | Image désignée par son empreinte (digest) | L'empreinte n'existe qu'après publication dans le registre ; elle est injectée par le pipeline de déploiement. Le tag `1.0.0` est fixe | SEC-013 |
+
+Limites de ce mécanisme :
+- `skip-check` écarte le contrôle pour **toutes** les ressources du dépôt. Une alternative plus ciblée est un commentaire `#checkov:skip=…` directement sur la ressource concernée ;
+- `.checkov.yaml` ne permet pas de date d'expiration : le suivi repose sur le ticket et sur la revue des exceptions prévue par `SECURITY-POLICY.md`.
+
+Constat lors de la vérification : en local sous Windows, la commande `checkov -d infra/ -d k8s/` n'affichait que des résultats Terraform. Le log du job `iac` (sous Linux) a été vérifié : il contient bien un résultat Kubernetes (89 réussis, 0 échec). Un contrôle vert n'est fiable que si l'on vérifie ce qu'il a réellement analysé.
+
+### Étape 6 · Contrôle obligatoire
+
+Le job `iac` a été ajouté aux status checks obligatoires de `main`. Lors de cette étape, il est apparu que `sca` et `image-scan` (TP 3) n'avaient pas été enregistrés comme obligatoires ; ils ont été ajoutés en même temps. Six checks sont désormais requis : `build-test`, `sast`, `secrets`, `sca`, `image-scan` et `iac`.
+
+![Status checks obligatoires](screenshots_rapport/tp4_checks.png)
+
+![Pipeline entièrement vert, checks obligatoires](screenshots_rapport/tp4_vert.png)
+
+### avant / après
+
+| Dossier | Avant | Après |
+|---|---|---|
+| `infra/` (Terraform) | 9 réussis, **12 échecs** | 25 réussis, **0 échec** (3 contrôles écartés et justifiés) |
+| `k8s/` (Kubernetes) | 71 réussis, **19 échecs** | 89 réussis, **0 échec** (1 contrôle écarté et justifié) |
 
 ---
