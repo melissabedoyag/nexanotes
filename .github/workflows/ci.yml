@@ -103,12 +103,12 @@ jobs:
           docker run -d --name nexanotes -p 5000:5000 nexanotes
           for i in $(seq 1 30); do curl -fsS http://localhost:5000/health && break; sleep 1; done
           curl -fsS http://localhost:5000/health
-      - name: ZAP baseline (observation)
+      - name: ZAP baseline (bloquant)
         run: |
           chmod a+w "$PWD"
           docker run --rm --network host -v "$PWD:/zap/wrk:rw" \
             ghcr.io/zaproxy/zaproxy:stable \
-            zap-baseline.py -t http://localhost:5000 -r zap-report.html -I
+            zap-baseline.py -t http://localhost:5000 -r zap-report.html -c rules.tsv -I
       - name: Publier le rapport ZAP
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
