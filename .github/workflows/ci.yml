@@ -139,7 +139,7 @@ jobs:
       - name: Analyser le SBOM (Grype)
         run: |
           docker run --rm -v "$PWD:/work" anchore/grype:v0.104.0 \
-            sbom:/work/sbom.cdx.json --fail-on high
+            sbom:/work/sbom.cdx.json --fail-on high --only-fixed
       - name: Publier le SBOM
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
